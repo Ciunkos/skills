@@ -10,7 +10,9 @@
    - a held or rolled-back npm item that moved anyway (npm audit fix, a peer group install);
    - a direct dependency that went down since git HEAD without a recorded outcome;
    - an npm project with a lockfile and no min-release-age in .npmrc;
-   - no passing `verified` record after the last change.
+   - no passing `verified` record after the last change;
+   - built vendored output left untouched after an npm upgrade, with no outcome naming it;
+   - an advisory the plan's baseline did not have, in a package with no outcome.
    Warnings: direct dependencies that changed without a recorded outcome (inspect them), and
    transitive downgrades (often the cooldown at work; say so in the notes). */
 import { readFileSync, existsSync } from 'node:fs';
@@ -22,6 +24,8 @@ const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8'))
 const headJson = (repo, rel) => { try { return JSON.parse(execFileSync('git', ['-C', repo, 'show', `HEAD:${rel}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 })); } catch { return null; } };
 const rel = (project, file) => (project && project !== '.' ? `${project}/${file}` : file);
 const locked = (lock, name) => lock?.packages?.[`node_modules/${name}`]?.version || lock?.dependencies?.[name]?.version || null;
+/* Paths git reports as changed or untracked. */
+const changedPaths = (repo) => { try { return execFileSync('git', ['-C', repo, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean).map((l) => l.slice(3).split(' -> ').pop().replace(/^"|"$/g, '')); } catch { return []; } };
 const lower = (a, b) => { try { return parse(a) && parse(b) && compare(a, b) < 0; } catch { return false; } };
 
 /* An outcome names the item it covers: the plan's name, the plan's name followed by detail
@@ -32,7 +36,7 @@ const covers = (entry, name) => {
   return n === name || n.startsWith(name + ' ') || (n.includes('(') && n.split(/[\s,()]+/).includes(name));
 };
 
-export const assertRepo = ({ path, record, minReleaseAgeDays = 7 }) => {
+export const assertRepo = ({ path, record, minReleaseAgeDays = 7, advisories = null }) => {
   const errors = [], warnings = [];
   const { planned = [], applied = [], held = [], rolledBack = [], verified = [] } = record || {};
   const outcomes = [...applied.map((e) => ({ ...e, outcome: 'applied' })), ...held.map((e) => ({ ...e, outcome: 'held' })), ...rolledBack.map((e) => ({ ...e, outcome: 'rolledBack' }))];
@@ -104,6 +108,29 @@ export const assertRepo = ({ path, record, minReleaseAgeDays = 7 }) => {
         if (top && !explained) errors.push(`${name}: went down ${was} → ${is} with no recorded outcome`);
         else if (!top) warnings.push(`${key}: transitive downgrade ${was} → ${is} (the cooldown moving off a too-young release? say so in the notes)`);
       } else if (top && !explained) warnings.push(`${name}: changed ${was} → ${is} with no recorded outcome; inspect it and record it`);
+    }
+  }
+
+  /* Built vendored output: an npm upgrade that left it untouched means production still serves
+     the old library. Rebuild it, or record why it does not change. */
+  const upgraded = planned.some((i) => i.ecosystem === 'npm' && i.kind !== 'config' && applied.some((o) => covers(o, i.name)));
+  if (upgraded) {
+    const touched = changedPaths(path);
+    for (const v of record.vendored || []) {
+      if (!v.builders?.length) continue;
+      const named = outcomes.some((o) => String(o.name).includes(v.dir));
+      const rebuilt = touched.some((p) => p === v.dir || p.startsWith(v.dir + '/') || v.dir.startsWith(p.replace(/\/$/, '') + '/'));
+      if (!named && !rebuilt) errors.push(`${v.dir}: built output was not rebuilt after the npm upgrades (${v.builders.join(', ')}); rebuild it and record it as applied, or record held with the reason it does not change`);
+    }
+  }
+
+  /* Advisories: nothing new compared with what the plan saw. */
+  if (advisories?.error) warnings.push(`could not audit: ${advisories.error}; run npm audit by hand and compare with the plan`);
+  else if (advisories?.current && record.advisories) {
+    const had = new Set(record.advisories.map((a) => `${a.project}|${a.name}|${a.id}`));
+    for (const a of advisories.current) {
+      if (had.has(`${a.project}|${a.name}|${a.id}`) || outcomes.some((o) => covers(o, a.name))) continue;
+      errors.push(`new advisory ${a.id} in ${a.name}@${a.version} (${a.severity}${a.project && a.project !== '.' ? ', ' + a.project : ''}): introduced by this run; fix it, roll back what brought it, or record held for ${a.name} with the reason`);
     }
   }
 

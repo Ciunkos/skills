@@ -9,14 +9,18 @@ Use `commands` from the repository's settings when present. Otherwise detect the
 - Repositories with reproducibility checks (vendored builds, generated files checked against hashes) run them too.
 - Other ecosystems: `swift build`/`xcodebuild -scheme … build` when a scheme is obvious, `pytest` when configured, `docker build` for a changed Dockerfile when Docker is available.
 
+Run one repository's browser suite at a time. Two suites in parallel compete for CPU and ports, and the timeouts that follow look like regressions. A test that fails only in a loaded run is rerun alone before it is called a failure, and the record says so.
+
+Do not restart shared local services (a proxy, a database, a tunnel) while checks or deploys are running; they fail with network errors that have nothing to do with the upgrade. Restart such services between repositories, and check they answer before going on.
+
 Record every command with its result in `verified`. A check that cannot run (missing toolchain, needs credentials) is recorded with `ok: false` and the reason, not silently skipped.
 
 ## Compare before and after
 
 - Installed versions: every locked version that changed must be in the plan; anything else (a transitive downgrade, a surprise major) is investigated and explained.
   A transitive downgrade right after `.npmrc` gained `min-release-age` is usually the cooldown at work: the old lockfile held a release younger than the window, and npm moved it back to the newest compliant one. Check the publish dates (`npm view <pkg> time`) and say so in the notes; it is expected, not a regression. A downgrade you cannot explain this way is rolled back.
-- `npm audit`: compare counts. New advisories after an upgrade are a finding.
-- Generated output: diff it when the repository commits build output or has snapshot tests.
+- Advisories: `assert` compares the lockfiles with the baseline the plan recorded and fails on anything new. Audit again yourself (`npm audit --json`) after an `npm audit fix` or an override, to see what it changed.
+- Generated output: diff it when the repository commits build output or has snapshot tests. Vendored bundles are build output too: rebuild them and check the library versions inside (see "Vendored and copied code" in review.md).
 
 ## Rollback
 

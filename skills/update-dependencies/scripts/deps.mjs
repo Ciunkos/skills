@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolveRoot, openStore, slug } from './store.mjs';
-import { discover, isDirty, repoFiles, isExcluded } from './discover.mjs';
+import { discover, isDirty, repoFiles, isExcluded, foreignChanges } from './discover.mjs';
 import { detectors, byId } from './detectors/index.mjs';
 import { makeRegistry } from './registry.mjs';
 import { makeGithub } from './github.mjs';
 import { inspectNpm } from './inspect.mjs';
 import { assertRepo } from './assert.mjs';
+import { auditLock, auditPackages, ignoredIds } from './advisories.mjs';
+import { findVendored } from './vendored.mjs';
 
 const USAGE = 'Usage: node deps.mjs <command> [args] [--storage DIR] [--run ID] [--input FILE|-] [--only ECOSYSTEM] [--dry-run] [--unsafe]\n' +
   'Commands: discover, status, start [repo...], plan <repo>, inspect <package> <from> <to> [--repo R], skip, held, intent, applied, rolledBack, verified, assert <repo>, finish, recover, log [repo]';
@@ -32,6 +34,20 @@ export const parseArgs = (argv) => {
 };
 
 const now = () => new Date().toISOString();
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+
+/* Advisories for every npm project with a lockfile: { advisories: [{ project, ... }], error }.
+   A registry that cannot be reached is reported, never fatal: the plan and assert still work. */
+const auditRepo = async (path, files, { fetcher, ignore }) => {
+  const advisories = [];
+  try {
+    for (const f of byId.npm.detect(path, files).filter((x) => x.lock)) {
+      const lock = readJson(join(path, f.project, f.lock));
+      for (const a of await auditLock({ lock, fetcher, ignore })) advisories.push({ project: f.project, ...a });
+    }
+    return { advisories, error: null };
+  } catch (e) { return { advisories: null, error: e.message }; }
+};
 
 export const main = async (argv = process.argv.slice(2), { preferences, fetcher = fetch } = {}) => {
   const { command, positional, opts } = parseArgs(argv);
@@ -96,9 +112,12 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
       if (!repo) throw new Error(`Repository ${name} is not in settings.json; run discover`);
       if (isExcluded(repo.path, settings().exclude)) throw new Error(`Repository ${name} (${repo.path}) is under an excluded path in settings.json; it is never planned or changed`);
       const dirty = isDirty(repo.path);
-      if (dirty.length && !data.allowDirty) {
-        emit('skip', { runId, repo: name, reason: `uncommitted changes not made by this run (${dirty.slice(0, 5).join('; ')}${dirty.length > 5 ? '; …' : ''})` });
-        return { repo: name, skipped: true, dirty };
+      /* Files earlier runs recorded changing here are the skill's own work, not someone else's. */
+      const own = state().runs.flatMap((r) => (r.repos[name]?.applied || []).flatMap((a) => a.files || []));
+      const foreign = dirty[0] === 'not a git repository' ? dirty : foreignChanges(dirty, own);
+      if (foreign.length && !data.allowDirty) {
+        emit('skip', { runId, repo: name, reason: `uncommitted changes not made by this run (${foreign.slice(0, 5).join("; ")}${foreign.length > 5 ? "; …" : ""})` });
+        return { repo: name, skipped: true, dirty: foreign };
       }
       const s = settings();
       const holds = { ...s.packages, ...(repo.packages || {}) };
@@ -117,11 +136,33 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
         const text = existsSync(rc) ? readFileSync(rc, 'utf8') : '';
         if (!/^\s*min-release-age\s*=/m.test(text)) items.push({ ecosystem: 'npm', project: f.project, name: '.npmrc', from: text ? 'present without min-release-age' : 'missing', to: `min-release-age=${s.minReleaseAgeDays}`, kind: 'config' });
       }
+      const ignore = ignoredIds(s.ignoreAdvisories, name);
+      /* A target with an advisory its installed version does not have is held, not offered. */
+      const npmTargets = items.filter((i) => i.ecosystem === 'npm' && i.to && i.kind !== 'held' && i.kind !== 'config' && !i.error);
+      if (npmTargets.length) {
+        try {
+          const packages = {};
+          for (const i of npmTargets) packages[i.name] = [...new Set([...(packages[i.name] || []), i.from, i.to])];
+          const hits = await auditPackages({ packages, fetcher, ignore });
+          for (const i of npmTargets) {
+            const before = new Set(hits.filter((a) => a.name === i.name && a.version === i.from).map((a) => a.id));
+            const added = hits.filter((a) => a.name === i.name && a.version === i.to && !before.has(a.id));
+            if (added.length) { i.kind = 'held'; i.latest = i.to; i.hold = { range: i.from, reason: `${i.to} has ${added.map((a) => `${a.id} (${a.severity})`).join(', ')} and ${i.from} does not; wait for a fixed release` }; }
+          }
+        } catch (e) { errors.push({ ecosystem: 'npm', error: `advisories: ${e.message}` }); }
+      }
+      /* What earlier runs decided about the same target, so a rollback is not repeated blind. */
+      const past = state().runs.filter((r) => r.id !== runId).flatMap((r) => { const rr = r.repos[name]; return rr ? [...rr.rolledBack.map((o) => ({ ...o, outcome: 'rolledBack', runId: r.id })), ...rr.held.map((o) => ({ ...o, outcome: 'held', runId: r.id }))] : []; });
+      for (const i of items) { const p = past.filter((o) => o.name === i.name && o.to === i.to).at(-1); if (p) i.previously = { outcome: p.outcome, reason: p.reason, runId: p.runId }; }
+      const audit = await auditRepo(repo.path, files, { fetcher, ignore });
+      if (audit.error) errors.push({ ecosystem: 'npm', error: `advisories: ${audit.error}` });
+      const vendored = findVendored(files, readJson(join(repo.path, 'package.json')) || {});
       const held = items.filter((i) => i.kind === 'held');
       const planned = items.filter((i) => i.to && i.kind !== 'held' && !i.error);
-      emit('plan', { runId, repo: name, items: planned.map(({ ecosystem, project, file, name: n, from, to, kind }) => ({ ecosystem, project, file, name: n, from, to, kind })) });
-      for (const h of held) emit('held', { runId, repo: name, name: h.name, from: h.from, to: h.latest, reason: `settings hold ${h.hold.range}${h.hold.reason ? ': ' + h.hold.reason : ''}` });
-      return { repo: name, path: repo.path, notes: repo.notes || '', ecosystems: [...new Set(findings.map((f) => f.ecosystem))], references: [...new Set(findings.map((f) => byId[f.ecosystem].reference))], items: planned, held, review: items.filter((i) => !i.to && !i.error && i.kind !== 'held'), errors: [...errors, ...items.filter((i) => i.error)] };
+      emit('plan', { runId, repo: name, items: planned.map(({ ecosystem, project, file, name: n, from, to, kind }) => ({ ecosystem, project, file, name: n, from, to, kind })), vendored: vendored.map(({ dir, files: count, builders }) => ({ dir, files: count, builders })), advisories: audit.advisories });
+      for (const h of held) emit('held', { runId, repo: name, name: h.name, from: h.from, to: h.latest, reason: h.to ? h.hold.reason : `settings hold ${h.hold.range}${h.hold.reason ? ': ' + h.hold.reason : ''}` });
+      return { repo: name, path: repo.path, notes: repo.notes || '', ecosystems: [...new Set(findings.map((f) => f.ecosystem))], references: [...new Set(findings.map((f) => byId[f.ecosystem].reference))], items: planned, held, review: [...items.filter((i) => !i.to && !i.error && i.kind !== 'held'), ...vendored.map((v) => ({ ecosystem: 'vendored', name: v.dir, files: v.files, kind: 'review', builders: v.builders, note: v.builders.length ? `built output: after npm upgrades rebuild it (${v.builders.join(', ')}) and record the result; assert fails if it is left untouched` : 'no build script found: copied in by hand, so check upstream for a newer release yourself' }))],
+        advisories: audit.advisories, ownChanges: dirty.length && !foreign.length ? dirty.length : 0, errors: [...errors, ...items.filter((i) => i.error)] };
     }
     /* Records name a real repository: a typo or a shell that did not split a list must fail
        here, not land in the journal as a repository that does not exist. */
@@ -142,7 +183,8 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
       const name = positional[0] || data.repo, repo = known(name);
       const record = run.repos[name];
       if (!record) throw new Error(`Run ${runId} has no record for ${name}`);
-      const result = assertRepo({ path: repo.path, record, minReleaseAgeDays: settings().minReleaseAgeDays });
+      const audit = await auditRepo(repo.path, repoFiles(repo.path), { fetcher, ignore: ignoredIds(settings().ignoreAdvisories, name) });
+      const result = assertRepo({ path: repo.path, record, minReleaseAgeDays: settings().minReleaseAgeDays, advisories: { current: audit.advisories, error: audit.error } });
       emit('asserted', { runId, repo: name, ...result });
       return { repo: name, ...result };
     }

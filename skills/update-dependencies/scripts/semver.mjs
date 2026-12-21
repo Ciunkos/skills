@@ -74,3 +74,20 @@ export const allowedByHold = (version, hold) => {
     return parse(h) ? compare(v, h) === 0 : false;
   });
 };
+
+/* True when `version` is inside a comparator range as advisories write them:
+   `>=2.0.0 <8.1.0`, `<=3.4.18`, `<8.0.2 || >=9.0.0 <9.0.2`, `*`, or an exact version. */
+export const satisfies = (version, range) => {
+  const v = parse(version);
+  if (!v) return false;
+  const holds = (c) => {
+    const m = /^(>=|<=|>|<|=)?\s*(.+)$/.exec(c);
+    if (!m || !parse(full(m[2]))) return false;
+    const d = compare(v, full(m[2]));
+    return m[1] === '>=' ? d >= 0 : m[1] === '<=' ? d <= 0 : m[1] === '>' ? d > 0 : m[1] === '<' ? d < 0 : d === 0;
+  };
+  return String(range).split('||').some((part) => {
+    const text = part.trim().replace(/(>=|<=|>|<|=)\s+/g, '$1');
+    return text === '*' || text === '' ? true : text.split(/\s+/).every(holds);
+  });
+};

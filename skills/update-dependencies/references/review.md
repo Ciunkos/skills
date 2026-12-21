@@ -32,6 +32,34 @@ Heuristics miss things and flag innocent things. When a signal is in a file the 
 - Docker: a new major of a base image can change the OS release, default user, or runtime; read the image's release notes. The digest pin is from Docker Hub for the exact tag.
 - Python, SwiftPM, CocoaPods: read the project's release notes; there is no tarball diff yet, so be stricter about majors.
 
+## Advisories: fix where the code runs
+
+An advisory names a package. Before choosing a fix, find the copy of that code that actually runs:
+
+| Where the flagged code lives | How to tell | Fix |
+|---|---|---|
+| Installed from `node_modules` and imported or bundled from there | The parent `require`s or `import`s the package by name | An in-range update, or an override (below). |
+| Baked into another package's files | The parent ships its own copy (search its files for the library's banner or version string) and never imports the package by name | An override changes nothing that runs. Redirect the import at build time to the patched package (a bundler alias or resolve plugin), then rebuild the output. |
+| Loaded from a CDN or another origin at run time | The app builds a URL from the installed version; the npm copy only supplies types or a version number | Nothing in this repository can patch it. Hold, say whether the vulnerable option or call is used, and name the real fix (self-host a patched build). |
+| Present but never called | A build tool's helper, a code path the repository does not reach | Still prefer a real fix when one is cheap. Otherwise hold with the reason and offer `ignoreAdvisories`. |
+
+Overrides, from narrowest to widest:
+
+- Scope an override to the parent that needs it: `"overrides": { "parent": { "child": "^2.0.0" } }`. A top-level override moves every copy and is rarely what you want.
+- When the patched child is a new major, the parent was not written for it. Try the parent's own next major first: overriding the parent (`"app-dep": { "build-tool": "^9.0.0" }`) brings a child it was written for. Overriding only the child can clear the audit and break the parent.
+- Test the seam, not just the suite: call the parent's code that uses the child, before and after, and compare the output. A green test run that never reaches that call proves nothing.
+- An override that does not change code that runs only quiets the audit. Do not add it.
+- When a fixed release exists but is inside the age window and the installed version has no advisory, wait. The age rule may be skipped only to leave a vulnerable version.
+
+`assert` fails on any advisory the plan's baseline did not have. Fix it, roll back the item that brought it, or record `held` for that package with the reason.
+
+## Vendored and copied code
+
+`plan` lists every tracked `vendor/` directory under `review`:
+
+- With `builders` (a `vendor` package script or a `scripts/*vendor*` file): the directory is build output. After the npm upgrades, run the builder and look at what changed. Output that still carries the old library version means production serves the old code whatever the lockfile says. Record the rebuild; `assert` fails when the directory is untouched and no outcome names it.
+- Without `builders`: someone copied the files in. They have no version in a manifest, so no plan item will ever cover them. Say in the report that they were not checked, with the library and version when the files state one.
+
 ## Changes you did not plan
 
 `npm audit fix`, a peer group install, or a reinstall can move packages beyond the item you applied. After each of them, list the direct dependencies whose locked version changed and `inspect` each one. A `concern` among them is restored to its previous version in the lockfile and recorded as `held`; the rest are recorded as applied. `assert` flags held packages that moved and direct changes without an outcome.

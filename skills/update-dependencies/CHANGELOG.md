@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+Advisories are now part of the record. `plan` reads the registry's advisory endpoint for every version in every lockfile and stores the result as a baseline. A target that has an advisory its installed version lacks is held instead of offered. `assert` fails when the run introduced an advisory, unless the package has a recorded outcome.
+
+Vendored code is visible. `plan` lists every tracked `vendor/` directory: build output names the script that produces it, and hand-copied files are flagged as unchecked. `assert` fails when build output was left untouched after npm upgrades and nothing explains why, so a site cannot keep serving an old library after its package moved.
+
+A repository whose only uncommitted files were recorded by an earlier run is planned instead of skipped, so a follow-up run works before anything is committed. Items an earlier run held or rolled back at the same target carry that decision and its reason.
+
+The review guide explains where an advisory can be fixed: an override scoped to one parent, the parent's own next major, a build-time redirect when a package ships its own copy of a library, and a hold when the code comes from a CDN. The verification guide says to run one browser suite at a time and not to restart shared local services during checks or deploys.
+
 ## 0.3.0
 
 `assert <repo>` compares the working tree with what the run recorded: every planned item has an outcome, every applied npm upgrade is the version in the lockfile, held and rolled-back packages did not move, no direct dependency went down without a reason, every npm project has `min-release-age`, and a passing check run comes after the last change. `finish` refuses while a changed repository has no passing assert, or closes the run as incomplete with a reason.

@@ -89,4 +89,13 @@ export const isDirty = (dir) => {
   try { return git(dir, ['status', '--porcelain']).split('\n').filter(Boolean); } catch { return ['not a git repository']; }
 };
 
+/* Dirty paths (git status --porcelain lines) that are not among `own`, the files earlier runs
+   recorded changing here. A run's own uncommitted work must not make the next plan skip the
+   repository; anything else still means someone is working there. */
+export const foreignChanges = (dirty, own = []) => {
+  const path = (line) => line.slice(3).split(' -> ').pop().replace(/^"|"$/g, '').replace(/\/$/, '');
+  const mine = (p) => own.some((o) => p === o || p.startsWith(o + '/') || o.startsWith(p + '/'));
+  return dirty.map(path).filter((p) => !mine(p));
+};
+
 export const stat = (p) => { try { return statSync(p); } catch { return null; } };

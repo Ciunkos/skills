@@ -56,7 +56,7 @@ export const acquireLock = (dir) => {
 export const createState = () => ({ version: 1, seq: 0, repos: {}, runs: [], currentRun: null, openIntents: {} });
 
 const runOf = (s, id) => s.runs.find((r) => r.id === id);
-const repoRun = (run, repo) => (run.repos[repo] ??= { planned: [], reviewed: [], applied: [], held: [], rolledBack: [], verified: [], skipped: null, lastChangeAt: null, asserted: null });
+const repoRun = (run, repo) => (run.repos[repo] ??= { planned: [], reviewed: [], applied: [], held: [], rolledBack: [], verified: [], skipped: null, lastChangeAt: null, asserted: null, vendored: [], advisories: null });
 /* Every change to a repository makes earlier checks and assertions stale. */
 const changed = (run, repo, at) => { const r = repoRun(run, repo); r.lastChangeAt = at; r.asserted = null; };
 
@@ -76,7 +76,7 @@ export const applyEvent = (state, event) => {
       for (const [name, r] of Object.entries(d.repos || {})) s.repos[name] = { ...(s.repos[name] || {}), path: r.path, ecosystems: r.ecosystems, discoveredAt: event.at };
       break;
     case 'skip': repoRun(run, d.repo).skipped = d.reason; break;
-    case 'plan': repoRun(run, d.repo).planned = d.items || []; break;
+    case 'plan': { const r = repoRun(run, d.repo); r.planned = d.items || []; r.vendored = d.vendored || []; r.advisories = d.advisories || null; break; }
     case 'review': repoRun(run, d.repo).reviewed.push({ name: d.name, from: d.from, to: d.to, verdict: d.verdict, signals: d.signals || [], notes: d.notes || '' }); break;
     case 'held': repoRun(run, d.repo).held.push({ name: d.name, from: d.from, to: d.to, reason: d.reason }); break;
     case 'intent':
@@ -86,7 +86,7 @@ export const applyEvent = (state, event) => {
     case 'applied': {
       const intent = s.openIntents[d.intentId];
       if (!intent) throw new Error(`No open intent ${d.intentId}`);
-      repoRun(run, intent.repo).applied.push({ name: intent.name, from: intent.from, to: intent.to, notes: d.notes || '', migration: d.migration || null });
+      repoRun(run, intent.repo).applied.push({ name: intent.name, from: intent.from, to: intent.to, notes: d.notes || '', migration: d.migration || null, files: intent.files || [] });
       changed(run, intent.repo, event.at);
       delete s.openIntents[d.intentId];
       s.repos[intent.repo] ??= {};

@@ -15,7 +15,7 @@ Detected from every `package.json` outside `node_modules`, including nested proj
 
 1. Record the intent with `package.json` and the lockfile (and `.npmrc` if it changes).
 2. Install the target. Check the lockfile: the package is at `to`, nothing else moved except its own dependency subtree; a version that went down is a finding.
-3. `npm audit --json` before and after. A transitive advisory with a fixed release in range: `npm audit fix --ignore-scripts` (without `--force`), then check what moved. With a fix only outside the parent's range: an `overrides` entry, only after confirming the parent works with it and that the vulnerable code actually ships (a bundler that inlines a dependency ignores overrides).
+3. The plan's `advisories` is the state before; `assert` checks the state after. A transitive advisory with a fixed release in range: `npm audit fix --ignore-scripts` (without `--force`), then check what moved. With a fix only outside the parent's range: an override scoped to that parent, or the parent's own next major, following "Advisories: fix where the code runs" in review.md. After adding an override, delete the nested entry from the lockfile if npm keeps the old copy, reinstall, and confirm with `npm ls <name>`.
 4. An advisory with no fix: write why it is unreachable in the report; offer an `ignoreAdvisories` entry the user can add.
 
 ## Monorepos and workspaces
