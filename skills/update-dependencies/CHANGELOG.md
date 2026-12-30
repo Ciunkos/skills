@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+Security runs. `start --security` holds every update that fixes no known advisory, and `plan` marks the ones that do with `fixes`. The new `alerts` command lists open Dependabot alerts for every recorded repository and says where alerts are turned off, so silence is no longer read as safety. A new guide, `references/security.md`, covers the whole flow: finding, judging, fixing, and closing advisories after the push.
+
+Libraries loaded from a CDN by URL are now visible. They are in no lockfile, so neither `npm audit` nor Dependabot covers them. `plan` lists each one with the advisories of its version.
+
+`assert` warns when installed files differ from the lockfile, because the checks then ran against the old code. Helpers that run in parallel wait for each other instead of failing on the lock.
+
+Fixes: a folder in `exclude` is now also skipped when it lies inside a recorded repository. A changed `prepare` script is a `review` signal, not a `concern`, because npm never runs it for a published package. The guides explain how to reach an exact fixed version with npm and uv, how to read a WebAssembly blob, and how to review a Python wheel.
+
 ## 0.4.0
 
 Advisories are now part of the record. `plan` reads the registry's advisory endpoint for every version in every lockfile and stores the result as a baseline. A target that has an advisory its installed version lacks is held instead of offered. `assert` fails when the run introduced an advisory, unless the package has a recorded outcome.

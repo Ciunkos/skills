@@ -15,10 +15,12 @@ import { inspectNpm } from './inspect.mjs';
 import { assertRepo } from './assert.mjs';
 import { auditLock, auditPackages, ignoredIds } from './advisories.mjs';
 import { findVendored } from './vendored.mjs';
+import { cdnLibraries } from './cdn.mjs';
+import { originRepo, repoAlerts } from './alerts.mjs';
 
-const USAGE = 'Usage: node deps.mjs <command> [args] [--storage DIR] [--run ID] [--input FILE|-] [--only ECOSYSTEM] [--dry-run] [--unsafe]\n' +
-  'Commands: discover, status, start [repo...], plan <repo>, inspect <package> <from> <to> [--repo R], skip, held, intent, applied, rolledBack, verified, assert <repo>, finish, recover, log [repo]';
-const FLAGS = new Set(['--storage', '--run', '--input', '--only', '--repo', '--dry-run', '--unsafe']);
+const USAGE = 'Usage: node deps.mjs <command> [args] [--storage DIR] [--run ID] [--input FILE|-] [--only ECOSYSTEM] [--dry-run] [--unsafe] [--security]\n' +
+  'Commands: discover, status, alerts [repo...], start [repo...], plan <repo>, inspect <package> <from> <to> [--repo R], skip, held, intent, applied, rolledBack, verified, assert <repo>, finish, recover, log [repo]';
+const FLAGS = new Set(['--storage', '--run', '--input', '--only', '--repo', '--dry-run', '--unsafe', '--security']);
 
 export const parseArgs = (argv) => {
   const [command, ...rest] = argv, positional = [], opts = {};
@@ -26,7 +28,7 @@ export const parseArgs = (argv) => {
     const a = rest[i];
     if (!a.startsWith('--')) { positional.push(a); continue; }
     if (!FLAGS.has(a)) throw new Error(`Unknown option ${a}\n${USAGE}`);
-    if (a === '--dry-run' || a === '--unsafe') opts[a.slice(2)] = true;
+    if (['--dry-run', '--unsafe', '--security'].includes(a)) opts[a.slice(2)] = true;
     else { if (!rest[i + 1] || rest[i + 1].startsWith('--')) throw new Error(`Missing value for ${a}`); opts[a.slice(2)] = rest[++i]; }
   }
   if (!command) throw new Error(USAGE);
@@ -70,6 +72,20 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
     const file = positional[0] ? join(store.dir, 'repos', slug(positional[0]), 'log.md') : join(store.dir, 'log.md');
     return { file, text: existsSync(file) ? readFileSync(file, 'utf8') : '' };
   }
+  if (command === 'alerts') {
+    const { repos: all, exclude } = store.settings();
+    const names = (positional.length ? positional : Object.keys(all)).filter((n) => all[n] && !all[n].skip && !isExcluded(all[n].path, exclude));
+    const remotes = names.map((n) => ({ name: n, repo: originRepo(all[n].path) }));
+    const unique = [...new Set(remotes.map((r) => r.repo).filter(Boolean))], results = new Map();
+    await Promise.all(Array.from({ length: 8 }, async () => { while (unique.length) { const repo = unique.shift(); results.set(repo, await repoAlerts({ repo, fetcher }).catch((e) => ({ repo, state: 'unknown', alerts: null, reason: e.message }))); } }));
+    const rows = remotes.filter((r) => r.repo).map((r) => ({ name: r.name, ...results.get(r.repo) }));
+    const pick = (state) => rows.filter((r) => r.state === state);
+    return {
+      open: pick('on').filter((r) => r.alerts.length), clean: pick('on').filter((r) => !r.alerts.length).map((r) => r.name),
+      disabled: pick('disabled').map((r) => ({ name: r.name, repo: r.repo })), unknown: pick('unknown').map((r) => ({ name: r.name, repo: r.repo, reason: r.reason })),
+      noGithubRemote: remotes.filter((r) => !r.repo).map((r) => r.name), unknownNames: positional.filter((n) => !all[n])
+    };
+  }
   if (command === 'inspect') {
     const [name, from, to] = positional;
     if (!name || !from || !to) throw new Error('inspect needs <package> <from> <to>');
@@ -99,7 +115,7 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
       const unknown = positional.filter((n) => !all[n]);
       const excluded = positional.filter((n) => all[n] && banned(n));
       const id = randomUUID();
-      emit('start', { id, dryRun: !!opts['dry-run'], unsafe: !!opts.unsafe, scope });
+      emit('start', { id, dryRun: !!opts['dry-run'], unsafe: !!opts.unsafe, security: !!opts.security, scope });
       return { runId: id, workspace: store.dir, scope, skippedBySettings: Object.entries(all).filter(([, r]) => r.skip).map(([n]) => n), excluded, unknown, discovered };
     }
     if (!runId) throw new Error(`${command} needs --run <id> (from start)`);
@@ -121,7 +137,7 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
       }
       const s = settings();
       const holds = { ...s.packages, ...(repo.packages || {}) };
-      const files = repoFiles(repo.path);
+      const files = repoFiles(repo.path, s.exclude);
       const ctx = { registry: makeRegistry({ fetcher }), github: makeGithub({ fetcher }), fetcher, minAgeDays: s.minReleaseAgeDays, now: Date.now(), holds };
       const findings = detectors.filter((d) => !opts.only || d.id === opts.only).flatMap((d) => d.detect(repo.path, files));
       /* node-runtime first so Docker node images know the LTS major. */
@@ -146,22 +162,34 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
           const hits = await auditPackages({ packages, fetcher, ignore });
           for (const i of npmTargets) {
             const before = new Set(hits.filter((a) => a.name === i.name && a.version === i.from).map((a) => a.id));
+            const after = new Set(hits.filter((a) => a.name === i.name && a.version === i.to).map((a) => a.id));
+            const fixes = [...before].filter((id) => !after.has(id));
+            if (fixes.length) i.fixes = fixes;
             const added = hits.filter((a) => a.name === i.name && a.version === i.to && !before.has(a.id));
             if (added.length) { i.kind = 'held'; i.latest = i.to; i.hold = { range: i.from, reason: `${i.to} has ${added.map((a) => `${a.id} (${a.severity})`).join(', ')} and ${i.from} does not; wait for a fixed release` }; }
           }
         } catch (e) { errors.push({ ecosystem: 'npm', error: `advisories: ${e.message}` }); }
       }
+      /* A security-only run changes nothing that fixes no advisory; config items (the cooldown) stay. */
+      if (run.security) for (const i of items) if (i.to && !i.error && i.kind !== 'held' && i.kind !== 'config' && !i.fixes) { i.kind = 'held'; i.latest = i.to; i.hold = { range: i.from, reason: `security-only run: ${i.to} fixes no known advisory` }; }
       /* What earlier runs decided about the same target, so a rollback is not repeated blind. */
       const past = state().runs.filter((r) => r.id !== runId).flatMap((r) => { const rr = r.repos[name]; return rr ? [...rr.rolledBack.map((o) => ({ ...o, outcome: 'rolledBack', runId: r.id })), ...rr.held.map((o) => ({ ...o, outcome: 'held', runId: r.id }))] : []; });
       for (const i of items) { const p = past.filter((o) => o.name === i.name && o.to === i.to).at(-1); if (p) i.previously = { outcome: p.outcome, reason: p.reason, runId: p.runId }; }
       const audit = await auditRepo(repo.path, files, { fetcher, ignore });
       if (audit.error) errors.push({ ecosystem: 'npm', error: `advisories: ${audit.error}` });
+      const cdn = cdnLibraries(repo.path, undefined, s.exclude);
+      try {
+        const exact = cdn.filter((l) => /^\d+\.\d+\.\d+/.test(l.version || ''));
+        const packages = exact.reduce((m, l) => ({ ...m, [l.name]: [...(m[l.name] || []), l.version] }), {});
+        const hits = exact.length ? await auditPackages({ packages, fetcher, ignore }) : [];
+        for (const l of cdn) l.advisories = exact.includes(l) ? hits.filter((a) => a.name === l.name && a.version === l.version).map(({ id, severity, title }) => ({ id, severity, title })) : null;
+      } catch (e) { errors.push({ ecosystem: 'cdn', error: `advisories: ${e.message}` }); }
       const vendored = findVendored(files, readJson(join(repo.path, 'package.json')) || {});
       const held = items.filter((i) => i.kind === 'held');
       const planned = items.filter((i) => i.to && i.kind !== 'held' && !i.error);
       emit('plan', { runId, repo: name, items: planned.map(({ ecosystem, project, file, name: n, from, to, kind }) => ({ ecosystem, project, file, name: n, from, to, kind })), vendored: vendored.map(({ dir, files: count, builders }) => ({ dir, files: count, builders })), advisories: audit.advisories });
       for (const h of held) emit('held', { runId, repo: name, name: h.name, from: h.from, to: h.latest, reason: h.to ? h.hold.reason : `settings hold ${h.hold.range}${h.hold.reason ? ': ' + h.hold.reason : ''}` });
-      return { repo: name, path: repo.path, notes: repo.notes || '', ecosystems: [...new Set(findings.map((f) => f.ecosystem))], references: [...new Set(findings.map((f) => byId[f.ecosystem].reference))], items: planned, held, review: [...items.filter((i) => !i.to && !i.error && i.kind !== 'held'), ...vendored.map((v) => ({ ecosystem: 'vendored', name: v.dir, files: v.files, kind: 'review', builders: v.builders, note: v.builders.length ? `built output: after npm upgrades rebuild it (${v.builders.join(', ')}) and record the result; assert fails if it is left untouched` : 'no build script found: copied in by hand, so check upstream for a newer release yourself' }))],
+      return { repo: name, path: repo.path, notes: repo.notes || '', ecosystems: [...new Set(findings.map((f) => f.ecosystem))], references: [...new Set(findings.map((f) => byId[f.ecosystem].reference))], items: planned, held, review: [...items.filter((i) => !i.to && !i.error && i.kind !== 'held'), ...vendored.map((v) => ({ ecosystem: 'vendored', name: v.dir, files: v.files, kind: 'review', builders: v.builders, note: v.builders.length ? `built output: after npm upgrades rebuild it (${v.builders.join(', ')}) and record the result; assert fails if it is left untouched` : 'no build script found: copied in by hand, so check upstream for a newer release yourself' })), ...cdn.map((l) => ({ ecosystem: 'cdn', kind: 'review', ...l, note: 'loaded from a CDN by URL: in no lockfile, so npm audit and Dependabot do not cover it' + (l.advisories ? '' : '; its version is not exact here, check it by hand') }))],
         advisories: audit.advisories, ownChanges: dirty.length && !foreign.length ? dirty.length : 0, errors: [...errors, ...items.filter((i) => i.error)] };
     }
     /* Records name a real repository: a typo or a shell that did not split a list must fail
@@ -183,7 +211,7 @@ export const main = async (argv = process.argv.slice(2), { preferences, fetcher 
       const name = positional[0] || data.repo, repo = known(name);
       const record = run.repos[name];
       if (!record) throw new Error(`Run ${runId} has no record for ${name}`);
-      const audit = await auditRepo(repo.path, repoFiles(repo.path), { fetcher, ignore: ignoredIds(settings().ignoreAdvisories, name) });
+      const audit = await auditRepo(repo.path, repoFiles(repo.path, settings().exclude), { fetcher, ignore: ignoredIds(settings().ignoreAdvisories, name) });
       const result = assertRepo({ path: repo.path, record, minReleaseAgeDays: settings().minReleaseAgeDays, advisories: { current: audit.advisories, error: audit.error } });
       emit('asserted', { runId, repo: name, ...result });
       return { repo: name, ...result };

@@ -7,9 +7,10 @@ The goal is to notice a compromised or surprising release before it is installed
 | Code | Severity | Read it as |
 |---|---|---|
 | `install-script-added`, `install-script-changed` | concern | The most common malware entry point. Read the script. Legitimate cases (native prebuilds) are rare and announced in the changelog. |
+| `prepare-script-changed` | review | npm runs `prepare` for git dependencies and in the package's own checkout, never for a published package. Usually a new build tool. |
 | `native-binary-added`, `native-build-added` | concern | Opaque code. Expected only when the package ships prebuilt binaries and says so. |
-| `obfuscation`, `blob`, `high-entropy-code` | concern | `_0x` identifiers, long hex or base64 strings, or one-line high-entropy files that were not there before. Minified `dist/` bundles are normal; a new blob in source files is not. |
-| `reads-secrets` | concern | New reads of `NPM_TOKEN`, `GITHUB_TOKEN`, cloud keys, or anything named SECRET or PASSWORD. |
+| `obfuscation`, `blob`, `high-entropy-code` | concern | `_0x` identifiers, long hex or base64 strings, or one-line high-entropy files that were not there before. Minified `dist/` bundles are normal; a new blob in source files is not. Decode a blob before judging it: base64 that starts with `AGFzbQ` is WebAssembly, and `WebAssembly.Module.imports` lists everything it can call. An HTTP parser that imports only its own callbacks is harmless. |
+| `reads-secrets` | concern | New reads of `NPM_TOKEN`, `GITHUB_TOKEN`, cloud keys, or anything named SECRET or PASSWORD. An SDK that reads its own service's key is expected; one that reads another service's key is not. |
 | `new-publisher`, `publishing-moved-off-ci` | concern | Someone outside the previous maintainers published, or a package that came from CI trusted publishing is now published by hand. Typical of account takeovers. A renamed account of the same author looks the same in registry metadata; only the project's own announcement or repository history tells them apart, so it stays held until a person checks. |
 | `provenance-lost` | concern | The previous version had a provenance attestation and this one does not. |
 | `license-changed` | concern | MIT to BSL, SSPL, a custom license, or none changes whether you may use it. Hold and tell the user. |
@@ -30,7 +31,8 @@ Heuristics miss things and flag innocent things. When a signal is in a file the 
 
 - GitHub Actions: read the release notes of the action between the two tags; check for changed inputs, a new Node runtime, or removed outputs. Pin by SHA from `plan`.
 - Docker: a new major of a base image can change the OS release, default user, or runtime; read the image's release notes. The digest pin is from Docker Hub for the exact tag.
-- Python, SwiftPM, CocoaPods: read the project's release notes; there is no tarball diff yet, so be stricter about majors.
+- Python: there is no built-in diff, so download both wheels, check their sha256 against PyPI, and diff them outside the project. When a wheel starts to ship native code, look for its source in the wheel or sdist, read what it includes, and compare the publisher in `https://pypi.org/integrity/<name>/<version>/<file>/provenance` with the previous release.
+- SwiftPM, CocoaPods: read the project's release notes, and be stricter about majors.
 
 ## Advisories: fix where the code runs
 
@@ -40,7 +42,7 @@ An advisory names a package. Before choosing a fix, find the copy of that code t
 |---|---|---|
 | Installed from `node_modules` and imported or bundled from there | The parent `require`s or `import`s the package by name | An in-range update, or an override (below). |
 | Baked into another package's files | The parent ships its own copy (search its files for the library's banner or version string) and never imports the package by name | An override changes nothing that runs. Redirect the import at build time to the patched package (a bundler alias or resolve plugin), then rebuild the output. |
-| Loaded from a CDN or another origin at run time | The app builds a URL from the installed version; the npm copy only supplies types or a version number | Nothing in this repository can patch it. Hold, say whether the vulnerable option or call is used, and name the real fix (self-host a patched build). |
+| Loaded from a CDN or another origin at run time | The app builds a URL from the installed version; the npm copy only supplies types or a version number | An override cannot reach it. Build the library from npm into the repository's own output with the patched code, or raise the version in the URL when a fixed one exists. Hold only when neither is practical. |
 | Present but never called | A build tool's helper, a code path the repository does not reach | Still prefer a real fix when one is cheap. Otherwise hold with the reason and offer `ignoreAdvisories`. |
 
 Overrides, from narrowest to widest:

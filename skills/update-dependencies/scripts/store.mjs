@@ -53,6 +53,15 @@ export const acquireLock = (dir) => {
   return () => { try { unlinkSync(file); } catch { /* already gone */ } };
 };
 
+/* Parallel helpers (several inspect calls) take turns: wait for a live owner, then give up. */
+const waitForLock = async (dir, waitMs) => {
+  for (const until = Date.now() + waitMs; ;) {
+    try { return acquireLock(dir); }
+    catch (e) { if (!/^Another update run holds/.test(e.message) || Date.now() >= until) throw e; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+
 export const createState = () => ({ version: 1, seq: 0, repos: {}, runs: [], currentRun: null, openIntents: {} });
 
 const runOf = (s, id) => s.runs.find((r) => r.id === id);
@@ -69,7 +78,7 @@ export const applyEvent = (state, event) => {
   switch (event.type) {
     case 'start':
       if (s.currentRun) throw new Error(`Run ${s.currentRun} is still open; finish or recover it first`);
-      s.runs.push({ id: d.id, at: event.at, status: 'running', dryRun: !!d.dryRun, unsafe: !!d.unsafe, scope: d.scope || [], repos: {} });
+      s.runs.push({ id: d.id, at: event.at, status: 'running', dryRun: !!d.dryRun, unsafe: !!d.unsafe, security: !!d.security, scope: d.scope || [], repos: {} });
       s.currentRun = d.id;
       break;
     case 'discover':
@@ -139,7 +148,7 @@ const LOG_LINE = {
   verified: (d) => `- Checks ${d.ok ? 'passed' : 'FAILED'}: ${(d.checks || []).map((c) => `${c.cmd} ${c.ok ? 'ok' : 'fail'}${c.detail ? ' (' + c.detail + ')' : ''}`).join('; ')}`
 };
 
-export const openStore = (root = defaultRoot()) => {
+export const openStore = (root = defaultRoot(), { lockWaitMs = 20_000 } = {}) => {
   const dir = resolve(root), stateFile = join(dir, 'state.json'), journal = join(dir, 'events.jsonl'), settingsFile = join(dir, 'settings.json');
   const ensure = () => {
     mkdirSync(join(dir, 'repos'), { recursive: true, mode: 0o700 });
@@ -179,7 +188,7 @@ export const openStore = (root = defaultRoot()) => {
   };
   const update = async (operation) => {
     ensure();
-    const release = acquireLock(dir);
+    const release = await waitForLock(dir, lockWaitMs);
     try {
       let s = load();
       const emit = (type, data, at = new Date().toISOString()) => {
@@ -198,7 +207,7 @@ export const openStore = (root = defaultRoot()) => {
         if (type === 'finish' || type === 'recover') {
           const run = s.runs.find((r) => r.id === data.runId);
           const count = (k) => Object.values(run.repos).reduce((n, r) => n + r[k].length, 0);
-          appendFileSync(join(dir, 'log.md'), `\n## ${at} (${data.runId})\n${run.status}${run.dryRun ? ', dry run' : ''}${run.unsafe ? ', unsafe' : ''}: ${count('applied')} applied, ${count('held')} held, ${count('rolledBack')} rolled back across ${Object.keys(run.repos).length} repositories.${run.summary ? '\n' + run.summary : ''}\n`);
+          appendFileSync(join(dir, 'log.md'), `\n## ${at} (${data.runId})\n${run.status}${run.dryRun ? ', dry run' : ''}${run.unsafe ? ', unsafe' : ''}${run.security ? ', security only' : ''}: ${count('applied')} applied, ${count('held')} held, ${count('rolledBack')} rolled back across ${Object.keys(run.repos).length} repositories.${run.summary ? '\n' + run.summary : ''}\n`);
         }
         return s;
       };

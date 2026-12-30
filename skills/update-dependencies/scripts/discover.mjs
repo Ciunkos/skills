@@ -63,8 +63,9 @@ export const findRepos = (roots, { exclude = [], maxDepth = 4 } = {}) => {
   return [...found].sort();
 };
 
-export const repoFiles = (dir) => {
-  try { return git(dir, ['ls-files', '-co', '--exclude-standard']).split('\n').filter(Boolean); }
+/* `exclude` also bans folders inside a repository: a nested project there is not read or planned. */
+export const repoFiles = (dir, exclude = []) => {
+  try { return git(dir, ['ls-files', '-co', '--exclude-standard']).split('\n').filter((f) => f && !(exclude.length && isExcluded(join(dir, f), exclude))).sort(); }
   catch { return []; }
 };
 
@@ -77,7 +78,7 @@ export const nameRepos = (paths) => {
 export const discover = ({ roots = ['~'], exclude = [], maxDepth } = {}) => {
   const repos = {};
   for (const [name, path] of Object.entries(nameRepos(findRepos(roots, { exclude, maxDepth })))) {
-    const files = repoFiles(path);
+    const files = repoFiles(path, exclude);
     const findings = detectors.flatMap((d) => d.detect(path, files));
     const ecosystems = [...new Set(findings.map((f) => f.ecosystem))];
     if (ecosystems.length) repos[name] = { path, ecosystems, findings };

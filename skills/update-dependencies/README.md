@@ -9,6 +9,7 @@ Keeps every repository on your machine up to date without trusting releases blin
 /update-dependencies --discover
 /update-dependencies --only github-actions
 /update-dependencies --unsafe
+/update-dependencies --security
 /update-dependencies status
 /update-dependencies log web
 ```
@@ -39,6 +40,10 @@ Requirements: Node 20 or later, git, npm 11.10 or later for `min-release-age`, a
 | Xcode | SwiftPM `Package.resolved`, CocoaPods `Podfile.lock` | newest release at least 7 days old |
 
 New ecosystems are one detector module and one reference file each.
+
+## Vulnerabilities and Dependabot alerts
+
+`--security` changes only what fixes a known advisory. The skill reads open Dependabot alerts across all your repositories, including which ones have alerts turned off, checks every lockfile, and finds libraries pinned in CDN URLs, which no audit covers. Reading alerts needs a GitHub token: the agent uses `gh auth token` when the GitHub CLI is signed in.
 
 ## Before anything is installed
 

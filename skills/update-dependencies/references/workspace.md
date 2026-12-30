@@ -1,6 +1,6 @@
 # Workspace and helper
 
-`node scripts/deps.mjs <command> [args] [--storage DIR] [--run ID] [--input FILE|-] [--only ECOSYSTEM] [--dry-run] [--unsafe]`
+`node scripts/deps.mjs <command> [args] [--storage DIR] [--run ID] [--input FILE|-] [--only ECOSYSTEM] [--dry-run] [--unsafe] [--security]`
 
 Every command prints JSON. Commands that record something take a JSON object with `--input -` (stdin) or `--input file.json`, and need the `--run` ID from `start`.
 
@@ -8,8 +8,9 @@ Every command prints JSON. Commands that record something take a JSON object wit
 |---|---|---|
 | `discover` | | Scan `roots`, run detectors, merge repositories into `settings.json`, record `discover`. A `.git` with no commits (an accidental `git init` in a home folder) is walked past, not taken as a repository. |
 | `status` | | Workspace paths, repository count, skips, holds, open intents, last run summary. Read-only. |
+| `alerts [repo...]` | | Open Dependabot alerts from the GitHub API, for every recorded repository or the named ones: `open`, `clean`, `disabled`, `unknown`, `noGithubRemote`. Needs `GH_TOKEN=$(gh auth token)`. Read-only, no run needed. |
 | `log [repo]` | | The global `log.md`, or one repository's `repos/<repo>/log.md`. Read-only. |
-| `start [repo...]` | | Open a run (`--dry-run`, `--unsafe` are recorded). Discovers first when no repositories are recorded. Fails if another run is open. |
+| `start [repo...]` | | Open a run (`--dry-run`, `--unsafe`, `--security` are recorded). `--security` makes `plan` hold every update that fixes no known advisory. Discovers first when no repositories are recorded. Fails if another run is open. |
 | `plan <repo>` | `{ "allowDirty": true }` only when the user asked | Preflight and targets, see below. Records `plan`, the advisory baseline, vendored directories, and holds. Uncommitted files that an earlier run recorded in an intent do not make the repository dirty. |
 | `inspect <pkg> <from> <to>` | `--repo R` to record it | npm tarball and metadata diff. Records `review` when `--run` and `--repo` are given. |
 | `held` | `{repo, name, from, to, reason}` | A deliberate non-upgrade (concern, hold, note, dry run). |
@@ -38,6 +39,8 @@ Every command prints JSON. Commands that record something take a JSON object wit
   "ownChanges": 0, "errors": [] }
 ```
 
+`fixes` on an item lists the advisories its installed version has and the target does not. A `review` entry with `ecosystem: "cdn"` is a library loaded by URL: `version` (null when the code builds it at run time), `files`, and `advisories` (null when the version is not exact).
+
 `advisories` is the baseline: what the registry's advisory endpoint reports for every version in every lockfile, minus `ignoreAdvisories`. A target that has an advisory its installed version lacks is returned under `held`, not `items`. An item or hold that an earlier run held or rolled back at the same target carries `previously: { outcome, reason, runId }`: read the reason before trying it again. `ownChanges` counts uncommitted files left by earlier runs. When the advisory endpoint cannot be reached, `errors` says so and `advisories` is null.
 
 Targets come only from versions the registry still serves and never above the `latest` dist-tag: unpublished versions stay in the registry's `time` map forever and must not be picked.
@@ -57,12 +60,12 @@ Targets come only from versions the registry still serves and never above the `l
     "packages": { "some-lib": { "hold": "<3.0.0", "reason": "3.0 moved to BSL license", "until": "2027-01-01" } },
     "ignoreAdvisories": { "GHSA-xxxx-xxxx-xxxx": { "reason": "dev-only, not bundled", "repos": ["web"] } } }
   ```
-  `exclude` bans paths outright: discovery never walks them, entries it added under them are dropped, and `start`, `plan`, and the agent never touch them. A plain path (`"~/old-laptop"`, `"/Volumes/Backup"`) bans that directory and everything below it; a glob (`**`, `*`, `?`, with `~` for home) matches absolute paths. Entries under an excluded path that carry user data (notes, commands, holds, skip) are kept but ignored; `status` lists them as `excludedEntries`.
+  `exclude` bans paths outright, including a folder inside a recorded repository: discovery never walks them, entries it added under them are dropped, and `start`, `plan`, and the agent never touch them. A plain path (`"~/old-laptop"`, `"/Volumes/Backup"`) bans that directory and everything below it; a glob (`**`, `*`, `?`, with `~` for home) matches absolute paths. Entries under an excluded path that carry user data (notes, commands, holds, skip) are kept but ignored; `status` lists them as `excludedEntries`.
   A hold is a version range the package must stay inside: `^18`, `<3.0.0`, `3.x`, `1.2.3 - 1.9.0`, an exact version, or several joined with `||`. `until` makes a hold expire; `--unsafe` also ignores expired holds.
 - `events.jsonl`: append-only, fsynced journal of every recorded step. `state.json` is its folded snapshot and can be rebuilt from it.
 - `repos/<repo>/log.md`: readable per-repository history: plan, reviews, holds, applies, rollbacks, checks.
 - `log.md`: one summary per run.
-- `.lock`: one run at a time across all repositories; a lock left by a dead process is cleared automatically.
+- `.lock`: one run at a time across all repositories; helpers started in parallel wait up to 20 seconds for each other; a lock left by a dead process is cleared automatically.
 
 ## assert output
 
@@ -73,4 +76,4 @@ Targets come only from versions the registry still serves and never above the `l
   "warnings": ["openai: changed 4.73.0 → 4.104.0 with no recorded outcome; inspect it and record it"] }
 ```
 
-Errors: built vendored output untouched after npm upgrades with no outcome naming its directory; an advisory the plan's baseline did not have, in a package with no outcome; a planned item with no outcome; an applied npm item whose lockfile version differs (resolved past the target means a missing cooldown); an applied item of another ecosystem whose file lacks the target; a held or rolled-back package that moved; a direct dependency that went down without an outcome; an npm project without `min-release-age`; no passing `verified` after the last change. Warnings: direct changes without an outcome, transitive downgrades, and an advisory endpoint that could not be reached.
+Errors: built vendored output untouched after npm upgrades with no outcome naming its directory; an advisory the plan's baseline did not have, in a package with no outcome; a planned item with no outcome; an applied npm item whose lockfile version differs (resolved past the target means a missing cooldown); an applied item of another ecosystem whose file lacks the target; a held or rolled-back package that moved; a direct dependency that went down without an outcome; an npm project without `min-release-age`; no passing `verified` after the last change. Warnings: direct changes without an outcome, transitive downgrades, installed packages that differ from the lockfile, and an advisory endpoint that could not be reached.

@@ -3,7 +3,9 @@
    a concern means "a human or the agent must read this before installing". */
 import { makeRegistry } from './registry.mjs';
 
-const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'preprepare', 'postprepare'];
+const LIFECYCLE = ['preinstall', 'install', 'postinstall'];
+/* npm runs these for a git dependency or in the package's own checkout, never for a published tarball. */
+const PREPARE = ['prepare', 'preprepare', 'postprepare'];
 const CODE = /\.(c|m)?js$|\.(c|m)?ts$|\.jsx?$|\.tsx?$/;
 const TEXT = /\.(c|m)?[jt]sx?$|\.json$|\.md$|\.txt$|\.d\.ts$|\.map$|\.css$|\.html?$|\.ya?ml$|LICENSE|README|CHANGELOG|\.flow$/i;
 const SECRET_ENV = /process\.env(?:\.|\[\s*['"`])(NPM_TOKEN|NODE_AUTH_TOKEN|GITHUB_TOKEN|GH_TOKEN|AWS_[A-Z_]+|AZURE_[A-Z_]+|GOOGLE_[A-Z_]+|[A-Z_]*SECRET[A-Z_]*|[A-Z_]*PASSWORD[A-Z_]*)/g;
@@ -46,6 +48,7 @@ export const compareVersions = ({ name, from, to, before, after, docBefore, docA
     if (scriptsB[k] && !scriptsA[k]) add('concern', 'install-script-added', `${k}: ${scriptsB[k]}`);
     else if (scriptsB[k] && scriptsA[k] !== scriptsB[k]) add('concern', 'install-script-changed', `${k}: ${scriptsA[k]} → ${scriptsB[k]}`);
   }
+  for (const k of PREPARE) if (scriptsB[k] && scriptsA[k] !== scriptsB[k]) add('review', 'prepare-script-changed', `${k}: ${scriptsA[k] || 'none'} → ${scriptsB[k]}`);
   if (pkgB.gypfile && !pkgA.gypfile) add('concern', 'native-build-added', 'gypfile: true');
   const filesA = before.files, filesB = after.files;
   const added = [...filesB.keys()].filter((f) => !filesA.has(f));

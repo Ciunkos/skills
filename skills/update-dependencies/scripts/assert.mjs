@@ -13,8 +13,9 @@
    - no passing `verified` record after the last change;
    - built vendored output left untouched after an npm upgrade, with no outcome naming it;
    - an advisory the plan's baseline did not have, in a package with no outcome.
-   Warnings: direct dependencies that changed without a recorded outcome (inspect them), and
-   transitive downgrades (often the cooldown at work; say so in the notes). */
+   Warnings: direct dependencies that changed without a recorded outcome (inspect them),
+   transitive downgrades (often the cooldown at work; say so in the notes), and installed files
+   that differ from the lockfile (the checks ran against the old version). */
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -93,6 +94,10 @@ export const assertRepo = ({ path, record, minReleaseAgeDays = 7, advisories = n
     const cooled = existsSync(rc) && /^\s*min-release-age\s*=/m.test(readFileSync(rc, 'utf8'));
     const npmrcHeld = held.some((h) => h.name === '.npmrc');
     if (!cooled && !npmrcHeld) errors.push(`${rel(project, '.npmrc')}: no min-release-age, so ^ ranges can resolve releases younger than ${minReleaseAgeDays} days`);
+    const stale = Object.entries(lock.packages || {}).filter(([key, e]) => key.includes('node_modules/') && e.version && !e.link)
+      .map(([key, e]) => ({ key, want: e.version, is: readJson(join(path, rel(project, key), 'package.json'))?.version })).filter((x) => x.is && x.is !== x.want);
+    for (const x of stale.slice(0, 10)) warnings.push(`${rel(project, x.key)}: installed ${x.is} but the lockfile has ${x.want}; checks ran against the old files, run npm ci --ignore-scripts and verify again`);
+    if (stale.length > 10) warnings.push(`${rel(project, 'node_modules')}: ${stale.length - 10} more packages differ from the lockfile`);
     const before = headJson(path, rel(project, 'package-lock.json'));
     if (!before) continue;
     const pkg = readJson(join(path, rel(project, 'package.json'))) || {};
